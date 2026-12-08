@@ -35,6 +35,14 @@ async fn main() -> anyhow::Result<()> {
         config.sigil.key_pair_path.as_deref(),
     )?;
 
+    match &state.nebius {
+        Some(client) => tracing::info!(
+            "💬 Live replies: Nebius configured (model {})",
+            client.model()
+        ),
+        None => tracing::info!("💬 Live replies: not configured (NEBIUS_API_KEY not set)"),
+    }
+
     // Use configuration for server address
     let addr: SocketAddr = config.server_address().parse()?;
 

@@ -72,6 +72,39 @@ Send a chat message to the SIGIL OS Super Brain.
 - `400 Bad Request`: Invalid request
 - `500 Internal Server Error`: Server error
 
+#### Live replies (Nebius)
+
+Chat replies come from Nebius Token Factory (OpenAI-compatible) when the
+server is configured with an API key. Without a key the endpoint returns
+a plain message saying live replies aren't connected yet — it never
+returns a fabricated reply, and the old "I received your message"
+placeholder is gone. A model error likewise returns a plain error
+message, never a made-up answer.
+
+**Environment variables:**
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `NEBIUS_API_KEY` | *(none)* | Required for live replies. Add it in Render after deploy; never commit it. |
+| `NEBIUS_BASE_URL` | `https://api.tokenfactory.nebius.com/v1` | Token Factory base URL (the older AI Studio URL is `https://api.studio.nebius.com/v1`). |
+| `NEBIUS_MODEL` | `Qwen/Qwen3-235B-A22B-Instruct-2507` | Model id sent to the API. |
+| `NEBIUS_SPEND_CAP_USD` | `5.00` | Stop calling the model once tracked spend reaches this many USD. |
+| `NEBIUS_INPUT_PRICE_PER_M` | `0.20` | USD per 1M input tokens. |
+| `NEBIUS_OUTPUT_PRICE_PER_M` | `0.60` | USD per 1M output tokens. |
+| `NEBIUS_USAGE_FILE` | `data/nebius-usage.json` | JSON file tracking cumulative spend. |
+
+Model price verified Dec 8, 2026 against multiple public catalogs
+($0.20 in / $0.60 out per 1M tokens); re-check the Nebius catalog when
+the key is added, and set `NEBIUS_MODEL` to a current model if this one
+is retired. Successful replies also report `model`, `spent_usd`, and
+`cap_usd` alongside `text`.
+
+**Spend-cap limitation:** tracked spend lives in the local JSON ledger
+file. Render Free storage is ephemeral, so a service restart, redeploy,
+or disk reset wipes the file and resets tracked spend to $0. The cap is
+a guard against runaway calls within one service lifetime, not a billing
+guarantee — the hard control is Nebius-side billing/credits.
+
 ### Super Brain Endpoint
 
 Access the SIGIL OS Super Brain cognitive substrate.

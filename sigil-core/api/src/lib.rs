@@ -4,6 +4,7 @@
 
 pub mod conversation;
 pub mod http;
+pub mod nebius;
 pub mod retry;
 pub mod webauthn;
 
