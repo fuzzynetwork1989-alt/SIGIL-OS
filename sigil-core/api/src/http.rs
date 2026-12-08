@@ -18,6 +18,7 @@ use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 use validator::Validate;
 
+use crate::nebius::{NebiusClient, NebiusError};
 use persistence::Ledger;
 use sigil::{SigilKind, SigilManager};
 
@@ -65,6 +66,15 @@ struct ChatResponse {
     duration_ms: u64,
     request_id: String,
     superbrain: Option<SuperBrainInfo>,
+    /// Model id that produced the reply (live replies only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    /// Tracked cumulative spend in USD (live replies only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spent_usd: Option<f64>,
+    /// Configured spend cap in USD (live replies only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cap_usd: Option<f64>,
 }
 
 /// Super Brain info
@@ -86,6 +96,8 @@ pub struct ApiState {
     pub ledger: Arc<std::sync::Mutex<Ledger>>,
     pub warrants_enabled: bool,
     pub ledger_enabled: bool,
+    /// Live-reply client, present only when `NEBIUS_API_KEY` is set.
+    pub nebius: Option<Arc<NebiusClient>>,
 }
 
 impl ApiState {
@@ -117,6 +129,7 @@ impl ApiState {
             ledger: Arc::new(std::sync::Mutex::new(ledger)),
             warrants_enabled,
             ledger_enabled,
+            nebius: NebiusClient::from_env().map(Arc::new),
         })
     }
 
@@ -139,6 +152,7 @@ impl ApiState {
             ledger: Arc::new(std::sync::Mutex::new(ledger)),
             warrants_enabled,
             ledger_enabled,
+            nebius: None,
         }
     }
 
@@ -396,15 +410,51 @@ async fn chat_endpoint(
 
     let start = std::time::Instant::now();
 
-    let response_text = format!(
-        "I received your message: \"{}\". {}",
-        request.prompt,
-        if request.use_superbrain {
-            "Super Brain would enhance this response with personality and reasoning."
-        } else {
-            "The ML inference is being integrated with Candle v0.11.0."
-        }
-    );
+    // Live reply when Nebius is configured; otherwise say so plainly.
+    // A missing key or a model error never produces a fabricated reply,
+    // and the old "I received your message" placeholder is gone.
+    let (response_text, tokens_generated, model, spent_usd, cap_usd) = match &state.nebius {
+        None => (
+            "Live replies aren't connected yet — the Nebius API key hasn't been set on the server."
+                .to_string(),
+            0,
+            None,
+            None,
+            None,
+        ),
+        Some(client) => match client
+            .generate(&request.prompt, request.max_tokens, request.temperature)
+            .await
+        {
+            Ok(reply) => (
+                reply.text,
+                reply.completion_tokens,
+                Some(client.model().to_string()),
+                Some(reply.total_spent_usd),
+                Some(client.spend_cap_usd()),
+            ),
+            Err(NebiusError::CapReached { spent, cap }) => (
+                format!(
+                    "The live-reply spending limit of ${cap:.2} has been reached (spent ${spent:.2}). No more live replies until the limit is raised or the tracked spend is reset."
+                ),
+                0,
+                None,
+                Some(spent),
+                Some(cap),
+            ),
+            Err(e) => {
+                tracing::error!("Nebius live reply failed: {}", e);
+                (
+                    "I couldn't generate a live reply right now — the model service returned an error. Please try again in a bit."
+                        .to_string(),
+                    0,
+                    None,
+                    None,
+                    None,
+                )
+            }
+        },
+    };
 
     let duration = start.elapsed();
 
@@ -439,7 +489,7 @@ async fn chat_endpoint(
 
     Ok(Json(ChatResponse {
         text: response_text.clone(),
-        tokens_generated: response_text.len() as u32,
+        tokens_generated,
         duration_ms: duration.as_millis() as u64,
         request_id: Uuid::new_v4().to_string(),
         superbrain: if request.use_superbrain {
@@ -452,6 +502,9 @@ async fn chat_endpoint(
         } else {
             None
         },
+        model,
+        spent_usd,
+        cap_usd,
     }))
 }
 
@@ -799,6 +852,33 @@ mod tests {
             ledger,
         );
         (state, file)
+    }
+
+    #[tokio::test]
+    async fn test_chat_without_nebius_key_says_not_connected() {
+        let (state, _file) = test_state();
+        assert!(state.nebius.is_none());
+
+        let request = ChatRequest {
+            prompt: "Explain what SIGIL-OS does in one sentence".to_string(),
+            max_tokens: 1024,
+            temperature: 0.0,
+            signature: None,
+            use_superbrain: false,
+            conversation_id: None,
+            user_id: None,
+        };
+        let Json(response) = chat_endpoint(State(state), Json(request)).await.unwrap();
+
+        assert!(
+            response.text.contains("aren't connected"),
+            "unexpected reply: {}",
+            response.text
+        );
+        assert!(!response.text.contains("I received your message"));
+        assert!(response.model.is_none());
+        assert!(response.spent_usd.is_none());
+        assert!(response.cap_usd.is_none());
     }
 
     #[test]
