@@ -2,6 +2,7 @@
   "name": "sigil-os-monorepo",
   "version": "0.0.1",
   "private": true,
+  "license": "MIT",
   "description": "SIGIL OS - Your AI Companion with Self-Evolving Intelligence",
   "workspaces": [
     "web-console",
